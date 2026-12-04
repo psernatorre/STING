@@ -1,11 +1,12 @@
 import numpy as np
 import polars as pl
+from scipy.sparse import coo_matrix
 
 def matrix_to_csv(filepath: str, matrix: np.ndarray, index: list, columns: list):
     """Write a numpy matrix to a tabular CSV with labeled rows and columns"""
     # Cast index and columns to strings (if they are not strings already)
-    index = [str(s) for s in index if not isinstance(s, str)]
-    columns = [str(s) for s in columns if not isinstance(s, str)]
+    index = [str(s) if not isinstance(s, str) else s for s in index]
+    columns = [str(s) if not isinstance(s, str) else s for s in columns]
 
     df = (
         pl.DataFrame(matrix, schema=columns)
@@ -23,6 +24,15 @@ def csv_to_matrix(filepath):
     index = df["Index"].to_list()
     columns = list(df.columns)
     return matrix, index, columns
+
+
+def coordinates_to_matrix(shape, data:list):
+    """Construct an array from list of row, column value tuples"""
+    A = np.zeros(shape)
+    for rows, cols, value in data:
+        A[np.ix_(rows, cols)] = value
+
+    return A
 
 
 def mat2cell(A: np.ndarray, m: list, n: list) -> np.ndarray:
@@ -68,3 +78,27 @@ def block_permute(X, rows, cols, index):
             m = index[j]
             Y[i, j] = X[n, m]
     return cell2mat(Y)
+
+
+def make_sparse_kron_product(A:np.ndarray, n1:int, n2:int):
+    """
+    Compute A x1 otimes x2 in sparse format.
+    """
+    # Dimension check A
+    m, ncols = A.shape
+    assert ncols == n1 * n2
+
+    # Extract sparse data
+    A = coo_matrix(A)
+    row = A.row
+    col = A.col
+    data = A.data
+
+    # kron(x, y)[i * ny + j] = x1[i] * x2[j]
+    i = col // n2
+    j = col % n2
+
+    def kron_func(x1, x2):
+        return np.bincount(row, weights=data * x1[i] * x2[j], minlength=m)
+
+    return kron_func

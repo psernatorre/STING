@@ -4,19 +4,23 @@
 import os
 import logging
 import time
+import copy
 
 # ------------------
 # Import sting code
 # ------------------
 from sting.system.core import System
+from sting.system.component import Component
 from sting.system.operations import SystemModifier
 from sting.modules.power_flow.core import ACPowerFlow
+from sting.modules.power_flow.utils import load_ac_power_flow_solution
 from sting.modules.simulation_emt.core import SimulationEMT
 from sting.modules.small_signal_modeling.core import SmallSignalModel
-from sting.modules.small_signal_modeling.operations import GroupBy
 from sting.modules.capacity_expansion.core import CapacityExpansion
+from sting.modules.unit_commitment.core import UnitCommitment
 from sting.modules.kron_reduction.core import KronReduction
 from sting.utils.runtime_tools import setup_logging_file
+from sting.utils.dynamical_systems import StateSpaceModel, DynamicalVariables
 
 logging.basicConfig(level=logging.INFO,
                         format='%(message)s')
@@ -48,7 +52,7 @@ def run_acopf(case_directory = os.getcwd(), model_settings=None, solver_settings
 
     return sys
 
-def run_ssm(case_directory = os.getcwd(), model_settings=None, solver_settings=None):
+def run_ssm(case_directory = os.getcwd(), model_settings=None, solver_settings=None, system=None):
     """
     Routine to construct the system and its small-signal model from a case study directory.
     """
@@ -57,8 +61,11 @@ def run_ssm(case_directory = os.getcwd(), model_settings=None, solver_settings=N
     # Set up logging to file
     setup_logging_file(case_directory)
 
-    # Load system from CSV files
-    sys = System.from_csv(case_directory=case_directory)
+    if system is not None:
+        sys = system
+    else:
+        # Load system from CSV files
+        sys = System.from_csv(case_directory=case_directory)
 
     # Run power flow
     pf = ACPowerFlow(system=sys, model_settings=model_settings, solver_settings=solver_settings)
@@ -67,6 +74,8 @@ def run_ssm(case_directory = os.getcwd(), model_settings=None, solver_settings=N
     # Break down lines into branches and shunts for small-signal modeling
     sys_modifier = SystemModifier(system=sys)
     sys_modifier.decompose_lines()
+    sys_modifier.combine_shunts()
+    sys_modifier.create_impedance_loads()
 
     # Construct small-signal model
     ssm = SmallSignalModel(system=sys)
@@ -76,13 +85,47 @@ def run_ssm(case_directory = os.getcwd(), model_settings=None, solver_settings=N
 
     return sys, ssm
 
-def run_emt(t_max, inputs, case_directory=os.getcwd(), model_settings=None, solver_settings=None):
+def run_qbm(case_directory = os.getcwd(), model_settings=None, solver_settings=None, system=None):
+
+    from sting.utils.dynamical_systems import QuadraticBilinearModel
+    start_time = time.time()
+    
+    # Set up logging to file
+    setup_logging_file(case_directory)
+
+    if system is not None:
+        sys = system
+    else:
+        # Load system from CSV files
+        sys = System.from_csv(case_directory=case_directory)
+
+    # Run power flow
+    pf = ACPowerFlow(system=sys, model_settings=model_settings, solver_settings=solver_settings)
+    pf.solve()
+    pf_sol = load_ac_power_flow_solution(pf.output_directory)
+
+    # Break down lines into branches and shunts for small-signal modeling
+    sys_modifier = SystemModifier(system=sys)
+    sys_modifier.decompose_lines()
+    sys_modifier.combine_shunts()
+    sys_modifier.create_impedance_loads()
+
+    qbm = QuadraticBilinearModel.from_system(system=sys, power_flow_solution=pf_sol)
+    # TODO: Optional modal analysis and write CSVs
+
+    logger.info(f"\n>> Run completed in {time.time() - start_time:.2f} seconds.\n")
+
+    return sys, qbm
+
+def run_emt(t_max, inputs, case_directory=os.getcwd(), model_settings=None, solver_settings=None, system=None, output_directory=None, ivp_settings=None, ivp_timepoints=None):
     """
     Routine to simulate the EMT dynamics of the system from a case study directory.
     """
-
-    # Load system from CSV files
-    sys = System.from_csv(case_directory=case_directory)
+    if system is not None:
+        sys = system
+    else:
+        # Load system from CSV files
+        sys = System.from_csv(case_directory=case_directory)
 
     # Run power flow
     pf = ACPowerFlow(system=sys, model_settings=model_settings, solver_settings=solver_settings)
@@ -91,31 +134,38 @@ def run_emt(t_max, inputs, case_directory=os.getcwd(), model_settings=None, solv
     # Break down lines into branches and shunts for small-signal modeling
     sys_modifier = SystemModifier(system=sys)
     sys_modifier.decompose_lines()
+    sys_modifier.combine_shunts()
+    sys_modifier.create_impedance_loads()
 
-    # Construct small-signal model
-    ssm = SmallSignalModel(system=sys)
-    ssm.construct_system_ssm()
+    # Run EMT simulation
+    emt_sc = SimulationEMT(system=sys, output_directory=output_directory)
+    sol = emt_sc.sim(t_max, inputs, settings=ivp_settings, timepoints=ivp_timepoints)
 
-    emt_sc = SimulationEMT(system=sys)
-    emt_sc.sim(t_max, inputs)
-
-    return sys
+    return sys, sol
 
 
-def run_capex(case_directory=os.getcwd(), model_settings=None, solver_settings=None):
+def run_capex(case_directory=os.getcwd(), model_settings=None, solver_settings=None, output_directory=None, log_filename: str = None,
+              components_to_add: list[Component] = None):
     """
     Routine to perform capacity expansion analysis from a case study directory.
     """
     start_time = time.time()
 
     # Set up logging to file
-    setup_logging_file(case_directory)
+    setup_logging_file(case_directory, filename=log_filename)
 
     # Load system from CSV files
     system = System.from_csv(case_directory=case_directory)
+
+    # Add any additional components to the system if specified (e.g., for policy scenarios). Useful for sensitivity analysis.
+    if components_to_add is not None:
+        for component in components_to_add:
+            system.add(component)
+            logger.info(f" > Added component {component}.")
+        logger.info(f"> Added {len(components_to_add)} total extra components to the system.")
     
     # Perform capacity expansion analysis
-    capex = CapacityExpansion(system=system, model_settings=model_settings, solver_settings=solver_settings)
+    capex = CapacityExpansion(system=system, model_settings=model_settings, solver_settings=solver_settings, output_directory=output_directory)
     capex.solve()  
     logger.info(f"\n>> Run completed in {time.time() - start_time:.2f} seconds.\n")
 
@@ -200,15 +250,21 @@ def run_zonal_capex(case_directory=os.getcwd(), model_settings: dict = None, sol
     logger.info(f"\n>> Run completed in {time.time() - start_time:.2f} seconds.\n")
     return capex, zonal_system
 
-def run_capex_with_initial_build(case_directory=os.getcwd(), model_settings=None, solver_settings=None,
+def run_capex_with_initial_build(case_directory=os.getcwd(), 
+                                 model_settings=None, 
+                                 solver_settings=None,
+                                 log_filename: str = None,
                                  output_directory=None,
-                                 built_capacity_directory=None, make_non_expandable=False, print_system_with_built_capacities=False,
-                                 threshold_MW: float = 1e-1):
+                                 built_capacity_directory=None, 
+                                 make_non_expandable=False, 
+                                 print_system_with_built_capacities=False,
+                                 threshold_MW: float = 1e-1, 
+                                 overbuild_factor: float = 1.0):
     """
     Function to run capacity expansion analysis with initial built capacities from a previous solution. 
     """
     # Set up logging to file
-    setup_logging_file(case_directory)
+    setup_logging_file(case_directory, filename=log_filename)
 
     start_time = time.time()
 
@@ -222,7 +278,7 @@ def run_capex_with_initial_build(case_directory=os.getcwd(), model_settings=None
     # Upload built capacities
     sys_modifier = SystemModifier(system=system)
     sys_modifier.upload_built_capacities_from_csv(built_capacity_directory=built_capacity_directory, 
-                                            make_non_expandable=make_non_expandable, threshold_MW=threshold_MW)
+                                            make_non_expandable=make_non_expandable, threshold_MW=threshold_MW, overbuild_factor=overbuild_factor)
     
     if print_system_with_built_capacities:
         system.write_csv(types = [int, float, str, bool], output_directory=os.path.join(case_directory, "outputs", "system_with_built_capacities"))
@@ -238,40 +294,69 @@ def run_capex_with_initial_build(case_directory=os.getcwd(), model_settings=None
 
     return capex, system
 
-
-def run_mor_setup(case_directory = os.getcwd(), model_settings=None, solver_settings=None):
+def run_unit_commitment_with_initial_build(case_directory=os.getcwd(),
+                                           model_settings=None, 
+                                           solver_settings=None,
+                                           log_filename: str = None,
+                                           output_directory=None,
+                                           built_capacity_directory=None, 
+                                           make_non_expandable=True, 
+                                           print_system_with_built_capacities=False,
+                                           threshold_MW: float = 1e-1,
+                                           overbuild_factor: float = 1.0):
     """
-    Routine to construct the system and its small-signal model that can be used with model reduction methods.
+    Function to run unit commitment analysis with initial built capacities from a previous capacity expansion solution. 
     """
     # Set up logging to file
-    setup_logging_file(case_directory)
+    setup_logging_file(case_directory, filename=log_filename)
+
+    start_time = time.time()
 
     # Load system from CSV files
-    sys = System.from_csv(case_directory=case_directory)
+    system = System.from_csv(case_directory=case_directory)
 
-    # Run power flow
-    pf = ACPowerFlow(system=sys, model_settings=model_settings, solver_settings=solver_settings)
-    pf.solve()
+    # If built_capacity_directory is not provided, it will look for built capacities in the default output directory of the capacity expansion results.
+    if built_capacity_directory is None:
+        built_capacity_directory = os.path.join(case_directory, "outputs", "cost_production")
 
-    # Break down lines into branches and shunts for small-signal modeling
-    sys_modifier = SystemModifier(system=sys)
-    sys_modifier.decompose_lines()
-
-    # Construct small-signal model
-    ssm = SmallSignalModel(system=sys)
-    ssm.construct_system_ssm()
-
-    # Interconnect all components in the same zone
-    zonal_ssm = GroupBy(ssm, "zone").interconnect()
-    # Interconnect all zonal models
-    zonal_ssm.construct_system_ssm(write_csv=False)
-
-    # Manually write CSVs (to ensure non-conflicting paths)
-    output_dir = os.path.join(zonal_ssm.output_directory, os.pardir)
+    # Upload built capacities
+    sys_modifier = SystemModifier(system=system)
+    sys_modifier.upload_built_capacities_from_csv(built_capacity_directory=built_capacity_directory, 
+                                            make_non_expandable=make_non_expandable, threshold_MW=threshold_MW, overbuild_factor=overbuild_factor)
     
-    zonal_ssm.model.to_csv(
-        filepath=os.path.join(output_dir, "zonal_small_signal_model"))
-    zonal_ssm.write_csv_ccm_matrices(
-        output_dir=os.path.join(output_dir, "zonal_component_connection_matrices"))
+    if print_system_with_built_capacities:
+        system.write_csv(types = [int, float, str, bool], output_directory=os.path.join(case_directory, "outputs", "system_with_built_capacities"))
 
-    return ssm, zonal_ssm
+    # Perform unit commitment analysis
+    uc = UnitCommitment(system=system, model_settings=model_settings, solver_settings=solver_settings,
+                              output_directory=output_directory)
+
+    # Solve unit commitment
+    uc.solve()
+
+    logger.info(f"\n>> Run completed in {time.time() - start_time:.2f} seconds.\n")
+
+    return uc, system
+
+def run_model_reduction(
+        system:System,
+        reducers:dict,
+        zones_to_reduce,
+        model_type:str = "ssm"
+        ):
+    """
+    Routine to construct a small-signal model and then perform model order reduction (MOR)
+    on each subsystem.
+    """
+    from sting.modules.model_order_reduction.core import ModelReducer
+
+    sys_r = (
+        ModelReducer
+        .from_system(system, model_type)
+        .mask_outputs(zones_to_reduce)
+        .create_zonal_models()
+        .reduce_zonal_models(reducers)
+        .interconnect()
+        )
+
+    return sys_r
