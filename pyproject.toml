@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sting-py"
+version = "0.2.3"
+description = "Specialized Tool for INverter-based Grids"
+readme = "README.md"
+requires-python = ">=3.10"
+
+authors = [
+    { name = "Paul", email = "psernatorre@ucsd.edu" },
+    { name = "Adam", email = "asedlak@ucsd.edu" }
+]
+
+license = { text = "Apache-2.0" }
+
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS :: MacOS X",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+dependencies = [
+    "polars",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "plotly",
+    "networkx",
+    "pyomo",
+    "slycot"
+]
+
+[project.optional-dependencies]
+# Solvers (requires system ipopt installation)
+solvers = [
+    "mosek",
+    "gurobipy",
+]
+
+# Development and testing tools
+dev = [
+    "pytest",
+    "sympy",
+    "control",
+]
+all = ["sting[solvers,model_reduction,dev]"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+
+[project.scripts]
+sting-example = "sting.cli:main"

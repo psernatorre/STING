@@ -4,7 +4,6 @@
 import numpy as np
 from dataclasses import dataclass
 from collections.abc import Iterable
-from typing import NamedTuple
 import os
 from scipy.linalg import block_diag
 import itertools
@@ -12,50 +11,23 @@ import polars as pl
 from typing import Callable
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+import logging
 
 # ------------------
 # Import sting code
 # ------------------
-from sting.system.core import System
+from sting.system import System
 from sting.system.component import Component
 from sting.utils.dynamical_systems import DynamicalVariables, StateSpaceModel
-from sting.modules.small_signal_modeling.utils import get_ccm_matrices, build_ccm_permutation
+from sting.utils.component_connections import get_ccm_matrices, build_ccm_permutation
 from sting.modules.power_flow.utils import ACPowerFlowSolution
 from sting.utils.matrix_tools import block_permute, matrix_to_csv
+from sting.modules.small_signal_modeling.utils import ComponentSSM, ConnectionMatrices
+from sting.utils.runtime_tools import timeit
 
-# -----------
-# Sub-classes
-# -----------
-class VariablesSSM(NamedTuple):
-    """
-    All variables in the system for small-signal modeling.
-    """
-    x: DynamicalVariables
-    u: DynamicalVariables
-    y: DynamicalVariables
 
-class ComponentSSM(NamedTuple):
-    """
-    A component of the system that participates in small-signal modeling.
-
-    #### Attributes:
-    - type: `str`
-            inf_src, se_rl, pa_rc, ... etc. 
-    - idx: `int`
-            Index of the component in its corresponding list in the system.
-    """
-    type: str
-    id: int
-
-class ConnectionMatrices(NamedTuple):
-    """
-    Component connection matrices
-    Using a NamedTuple to avoid accessing each element by it's index in a list
-    """
-    F: np.ndarray
-    G: np.ndarray
-    H: np.ndarray
-    L: np.ndarray
+# Set up logging
+logger = logging.getLogger(__name__)
 
 # ----------------
 # Main class
@@ -143,17 +115,21 @@ class SmallSignalModel:
         Components should be sorted in the order in which the interconnection 
         matrices are constructed (i.e., generators, shunts, branches).        
         """
-        ssm_components:Iterable[Component] = itertools.chain(self.system.gens, self.system.shunts, self.system.branches)
+        ssm_components:Iterable[Component] = itertools.chain(self.system.ccm_generators, self.system.ccm_shunts, self.system.ccm_branches)
+        ssm_components = filter(lambda c: hasattr(c, "_build_small_signal_model"), ssm_components)
         self.components = [ComponentSSM(type=c.type_, id=c.id) for c in ssm_components]
 
     def construct_ccm_matrices(self):
         """
         Initialize the CCM matrices in dq frame for the small-signal modeling.
+        TODO: we should use here the list of self.components, not the whole system, it may require refactoring code.
         """
         self.F, self.G, self.H, self.L = get_ccm_matrices(self.system, attribute="ssm", dimI=2)
         # Permute the F and G 
-        T = build_ccm_permutation(self.system)
-        T = block_diag(T, np.eye(self.F.shape[0] - T.shape[0]))
+        T_gen = build_ccm_permutation(self.system, attribute="ssm", tag="ccm_generator")
+        T_sh = build_ccm_permutation(self.system, attribute="ssm", tag="ccm_shunt")
+        T_br = build_ccm_permutation(self.system, attribute="ssm", tag="ccm_branch")
+        T = block_diag(T_gen, T_sh, T_br)
 
         self.F = T @ self.F
         self.G = T @ self.G
@@ -189,74 +165,36 @@ class SmallSignalModel:
             self.model.to_csv(self.output_directory)
             self.write_csv_ccm_matrices()
 
-    def simulate_ssm(self, t_max: float, inputs: dict[str, dict[str, Callable[[float], float]]] = None, settings={'dense_output': True, 'method': 'Radau', 'max_step': 0.001}):
-        """Simulate the small-signal model under a given input profile."""
-        
+    @timeit
+    def simulate_ssm(
+        self, 
+        t_max: float, 
+        inputs: dict[str, dict[str, Callable[[float], float]]] = None, 
+        settings={'dense_output': True, 'method': 'Radau', 'max_step': 0.001},
+        output_directory=None
+        ):
+        """Construction and solution of differential equations associated to system-level small-signal model."""
+        if output_directory is None:
+            output_directory=self.output_directory
+
+        os.makedirs(output_directory, exist_ok=True)
+
         x0 = np.zeros_like(self.model.x.init)
-        tps, solution = self.model.simulate(t_max=t_max, inputs=inputs, x0=x0, settings=settings, output_directory=self.output_directory, plot=False)
+        sol = self.model.simulate(t_max=t_max, inputs=inputs, x0=x0, settings=settings)
 
-        # Add the initial conditions back to the solution (for plotting purposes)
-        for i in range(len(self.model.x.init)):
-            solution[i] = solution[i] + self.model.x.init[i]
-        
-        components_to_plot = np.unique(self.model.x.component) # Get the components in the same order as solution vector
-        i = 0 # Initialize counter 
+        logger.info(f" - Writing SSM simulation results in {output_directory}")
+        sol.write_csv(output_directory)
 
-        # Make a html file for each component. Each file plots the states corresponding to each component.
-        for component in components_to_plot:
-            number_of_states = sum(self.model.x.component == component)
-            nrows = int(np.ceil(number_of_states / 2))
-            ncols = 2 if number_of_states > 1 else 1
-            fig = make_subplots(rows=nrows, cols=ncols)
-            for j in range(number_of_states):
-                row = j // ncols + 1
-                col = j % ncols + 1
-                fig.add_trace(go.Scatter(x=tps, y=solution[i]), row=row, col=col)
-                fig.update_xaxes(title_text='Time [s]', row=row, col=col)
-                fig.update_yaxes(title_text=self.model.x.name[i], row=row, col=col)
-                i += 1
+        logger.info(f" - Plotting SSM simulation results in {output_directory}")
+        sol.write_plots(output_directory)
 
-            fig.update_layout(title_text = component, title_x=0.5, showlegend = False)
-            fig.write_html(os.path.join(self.output_directory, f"{component}.html"))
+        return sol
             
-    
-    def sort_components(self, by):
-        """
-        Sort the components in the small-signal model according
-        to one of their attributes. Implicitly this will re-order
-        the inputs, outputs, and states of the resulting SSM.
-        """
-        # Sort components using the attribute "by" as a sorting key
-        zones = self.get_component_attribute(by)
-        # Sorted ids for every component
-        ids, _ = zip(*sorted(zip(range(len(zones)), zones), key=lambda x: (1, x[1]) if (x[1] is not None) else (0, "")))
 
-        # SSMs for each component
-        models:list[StateSpaceModel] = self.get_component_attribute("ssm")
-
-        # Total number of inputs/outputs for each component 
-        y_stack = [len(ssm.y) for ssm in models]
-        u_stack = [len(ssm.u) for ssm in models]
-
-        # Number input/outputs for each component at the system-level.
-        # We assume component and system-level outputs are the same.
-        y_system = y_stack 
-        u_system = [ssm.u.n_device for ssm in models]
-
-        # Permute each component connection matrix to correspond to
-        # the sorted components
-        self.F = block_permute(self.F, u_stack,  y_stack,  ids)
-        self.G = block_permute(self.G, u_stack,  u_system, ids)
-        self.H = block_permute(self.H, y_system, y_stack,  ids)
-        self.L = block_permute(self.L, y_system, u_system, ids)
-
-        # And sort all the components
-        self.components = [self.components[i] for i in ids]
-
-    def write_csv_ccm_matrices(self, output_dir=None):
+    def write_csv_ccm_matrices(self, output_directory=None):
         """Write CCM matrices to CSVs"""
-        if output_dir is None:
-            output_dir = os.path.join(self.output_directory, os.pardir,"component_connection_matrices")
+        if output_directory is None:
+            output_directory = os.path.join(self.output_directory, os.pardir,"component_connection_matrices")
         # State-space models of each component
         models:list[StateSpaceModel] = self.get_component_attribute("ssm")
 
@@ -266,12 +204,12 @@ class SmallSignalModel:
         u_system = self.model.u.to_list()
         y_system = self.model.y.to_list()
         
-        os.makedirs(output_dir, exist_ok=True)
+        os.makedirs(output_directory, exist_ok=True)
         
-        matrix_to_csv(matrix=self.F, filepath=os.path.join(output_dir, "F.csv"), index=u_stack, columns=y_stack)
-        matrix_to_csv(matrix=self.G, filepath=os.path.join(output_dir, "G.csv"), index=u_stack, columns=u_system)
-        matrix_to_csv(matrix=self.H, filepath=os.path.join(output_dir, "H.csv"), index=y_system, columns=y_stack)
-        matrix_to_csv(matrix=self.L, filepath=os.path.join(output_dir, "L.csv"), index=y_system, columns=u_system)
+        matrix_to_csv(matrix=self.F, filepath=os.path.join(output_directory, "F.csv"), index=u_stack, columns=y_stack)
+        matrix_to_csv(matrix=self.G, filepath=os.path.join(output_directory, "G.csv"), index=u_stack, columns=u_system)
+        matrix_to_csv(matrix=self.H, filepath=os.path.join(output_directory, "H.csv"), index=y_system, columns=y_stack)
+        matrix_to_csv(matrix=self.L, filepath=os.path.join(output_directory, "L.csv"), index=y_system, columns=u_system)
 
     # --------------
     # Helpers
@@ -295,4 +233,10 @@ class SmallSignalModel:
         """Execute a method of all SSM components."""
         for c in self.components:
             component = getattr(self.system, c.type)[c.id]
-            getattr(component, method)(*args) 
+            if hasattr(component, method):
+                getattr(component, method)(*args) 
+
+    def query(self):
+        from sting.system.stream import Stream
+        components = [getattr(self.system, c.type)[c.id] for c in self.components]
+        return Stream(components, index_map=self.system.class_to_type)

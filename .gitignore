@@ -4,6 +4,7 @@ __pycache__/
 build/
 .venv/
 venv/
+dist/
 pyenv/
 *.mexmaca64
 *.slxc
@@ -11,4 +12,16 @@ pyenv/
 slprj/
 *.log
 *.asv
+*.html
 sting_log.txt
+*.csv
+*.mat
+# Ignore temp folder used for tests
+tests/tmpdir
+tests/emt_tests/tmpdir
+.vscode/
+# Include input files of certain examples
+!examples/capacity_expansion/2bus/**/*.csv
+!examples/capacity_expansion/5bus/**/*.csv
+!examples/capacity_expansion/energy_budgets/**/*.csv
+!examples/capacity_expansion/transmission_capacity_policy/**/*.csv

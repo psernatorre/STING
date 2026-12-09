@@ -1,37 +1,57 @@
 # -----------------------
 # Import Python packages
 # -----------------------
-import os
-import itertools
-from typing import get_type_hints
-from dataclasses import dataclass, fields
-import polars as pl
-import time
-import logging
 import datetime
+import itertools
+import logging
+import os
+import time
+from dataclasses import dataclass, fields
+from typing import get_type_hints
+
+#import polars as pl
+
+import sting.system.stream as sl
 
 # -----------------------
 # Import sting code
 # -----------------------
-from sting import __logo__
-import sting.system.selections as sl
-
-# -----------------------
-# Import sting components
-# -----------------------
-from sting.system.component import Component, SystemComponent
-from sting.bus.core import Bus, Load
-from sting.generator.core import Generator, CapacityFactor
-from sting.storage.core import Storage
-from sting.generator.infinite_source import InfiniteSource
-from sting.generator.gfmi_c import GFMIc
-from sting.reduced_order_model.linear_rom import LinearROM
+from sting.__init__ import __logo__
+from sting.branch.series_rl_branch_2a import SeriesRLBranch2A
+from sting.bus.core import Bus
+from sting.generator import (
+    GFLI13A,
+    GFLI16A,
+    GFLI16C,
+    GFLI23A,
+    GFMI18A,
+    GFMI18P,
+    GFMI25A,
+    GFLI23A,
+    GFLI16C,
+    GFLI16D,
+    GFLI16E,
+    GFLI13ALIM,
+    GFMI18ALIM,
+    UPS21A,
+    SynchronousGenerator14A,
+    SynchronousGenerator17A,
+    SynchronousGenerator23A,
+    VoltageSource4A,
+    VoltageSource5A,
+)
+from sting.generator.core import CapacityFactor, Generator
 from sting.line.pi_model import LinePiModel
-from sting.branch.series_rl import BranchSeriesRL
-from sting.shunt.parallel_rc import ShuntParallelRC
-from sting.timescales.core import Scenario, Timepoint, Timeseries
+from sting.load import ConstantImpedanceLoad, Load, SwitchingLoad
 from sting.policies.carbon_policies.core import CarbonPolicy
 from sting.policies.energy_budgets.core import EnergyBudget
+from sting.policies.transmission_expansion_constraint.core import (
+    TransmissionExpansionConstraint,
+)
+from sting.shunt.parallel_rc_shunt_2a import ParallelRCShunt2A
+from sting.storage.core import Storage
+from sting.system.component import Component, SystemComponent
+from sting.timescales.core import Scenario, Timepoint, Timeseries
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -39,30 +59,55 @@ logger.info(__logo__) # print logo when a System instance is created
 
 @dataclass(slots=True)
 class System:
-
-    # Settings and metadata
+    # Settings and Metadata #
     case_directory: str = None
     components: list[SystemComponent] = None 
     type_to_class: dict[str, type] = None
     class_to_type: dict[type, str] = None
 
-    # Components
-    generators: list[Generator] = None
-    capacity_factors: list[CapacityFactor] = None
-    storage: list[Storage] = None
-    infinite_sources: list[InfiniteSource] = None
-    gfmi_c: list[GFMIc] = None
-    linear_roms: list[LinearROM] = None
+    # Power Flow Components #
     buses: list[Bus] = None
-    loads: list[Load] = None
     lines: list[LinePiModel] = None
-    branch_series_rl: list[BranchSeriesRL] = None
-    shunt_parallel_rl: list[ShuntParallelRC] = None
+    generators: list[Generator] = None
+    loads: list[Load] = None
+
+    # Capacity Expansion Components #
+    storage: list[Storage] = None
+    capacity_factors: list[CapacityFactor] = None
     timeseries: list[Timeseries] = None
     timepoints: list[Timepoint] = None
     scenarios: list[Scenario] = None
     energy_budgets: list[EnergyBudget] = None
     carbon_policies: list[CarbonPolicy] = None
+    transmission_expansion_constraints: list[TransmissionExpansionConstraint] = None
+
+    # EMT Components #
+    voltage_source_4a: list[VoltageSource4A] = None
+    voltage_source_5a: list[VoltageSource5A] = None
+    # Inverters
+    gfli_13a: list[GFLI13A] = None
+    gfli_16a: list[GFLI16A] = None
+    gfli_16d: list[GFLI16D] = None
+    gfmi_18a: list[GFMI18A] = None
+    gfmi_18p: list[GFMI18P] = None # Deprecated
+    gfmi_25a: list[GFMI25A] = None
+    gfli_23a: list[GFLI23A] = None 
+    gfli_16c: list[GFLI16C] = None
+    gfli_16e: list[GFLI16E] = None
+    gfli_13a_lim: list[GFLI13ALIM] = None 
+    gfmi_18a_lim: list[GFMI18ALIM] = None
+    ups_21a: list[UPS21A] = None
+    # Generators
+    synchronous_generator_14a: list[SynchronousGenerator14A] = None
+    synchronous_generator_17a: list[SynchronousGenerator17A] = None
+    synchronous_generator_23a: list[SynchronousGenerator23A] = None
+    # Loads
+    switching_loads: list[SwitchingLoad] = None
+    constant_impedance_loads: list[ConstantImpedanceLoad] = None
+    # Circuits
+    series_rl_branch_2a: list[SeriesRLBranch2A] = None
+    parallel_rc_shunt_2a: list[ParallelRCShunt2A] = None
+    
 
     def __post_init__(self):
 
@@ -165,8 +210,10 @@ class System:
               # Assumes each component is a dataclass with fields
               cols = fields(lst[0])
               cols = [c.name for c in cols if c.type in types]
-              df = self.query([type_]).to_table(*cols, index = 'id', index_name = 'id') # we need [type_] to be a list to query multiple types if needed, for example [type1, type2]
-              df.to_csv(os.path.join(output_directory, csv_filename))
+              df = self.query([type_]).to_table(*cols) # we need [type_] to be a list to query multiple types if needed, for example [type1, type2]
+              df.write_csv(os.path.join(output_directory, csv_filename))
+
+        logger.info(f"> System files were written successfully in the directory {output_directory}. \n")
 
     # ------------------------------------------------------------
     # Component Management + Searching
@@ -186,33 +233,29 @@ class System:
 
         return component.id
         
-    def _generator(self, names) -> itertools.chain:
-        # Collect all lists of components in the component_types
-        all_components = [getattr(self, name) for name in names]
-         # Yield all components following the order in component_types
-        return itertools.chain(*all_components)
 
-    def query(self, *args):
+    def query(self, components=None) -> 'sl.Stream':
         """
         Return a Stream over a set of component types. Analogous to FROM in 
         SQL, specifying which tables to access data from. For example, 
         "FROM gfmi_a, inf_src SELECT id" would be written as:
-        >>> power_sys.query("gfmi_a", "inf_src").select("id")
+        >>> power_sys.query(["gfmi_a", "inf_src"]).select("id")
         
         If no tables are provided runs a Stream over all components.
         """
-        if not args:
+        if components is None:
             return sl.Stream(self, index_map=self.class_to_type)
-        # Unpack all args calling on self if they are a function
-        names = [arg(self) if callable(arg) else arg for arg in args]
-        # Flatten the list of component types to query from
-        names = itertools.chain(*names)
+        
+        # Yield all components following the order in component_types
+        component_stream = itertools.chain(*[getattr(self, c) for c in components])
 
-        return sl.Stream(self._generator(names), index_map=self.class_to_type)
+        return sl.Stream(component_stream, index_map=self.class_to_type)
 
     def __iter__(self):
         """Iterate over all components in the system."""
-        return self._generator([c.type_ for c in self.components])
+        components = [c.type_ for c in self.components]
+        component_stream = itertools.chain(*[getattr(self, c) for c in components])
+        return component_stream
     
     def apply(self, method, *args):
         """Call a given method on all components with the method."""
@@ -222,19 +265,35 @@ class System:
 
     @property
     def gens(self):
-        """Return a lazy Stream (like list) of all components with the tag "generator"."""
+        """Return a lazy Stream (like list) of all components with the tag "generator".
+        It is a list of generic generators, usually used for power flow and capacity expansion.
+        """
         return self.query(self.find_tagged("generator"))
 
     @property
-    def shunts(self):
-        """Return a lazy Stream (like list) of all components with the tag "shunt"."""
-        return self.query(self.find_tagged("shunt"))
+    def ccm_generators(self):
+        """Return a lazy Stream (like list) of all components with the tag "ccm_generator".
+        It is a list of components that are treated as current generators, that output current into the grid and receive the voltage at its terminals from the grid, 
+        when building the Component Connection Method (CCM) interconnection matrices.
+        """
+        return self.query(self.find_tagged("ccm_generator"))
 
     @property
-    def branches(self):
-        """Return a lazy Stream (like list) of all components with the tag "branch"."""
-        return self.query(self.find_tagged("branch"))
-    
+    def ccm_shunts(self):
+        """Return a lazy Stream (like list) of all components with the tag "ccm_shunt".
+        It is a list of components that are treated as shunts, that output voltage at its terminals and receive the current from the grid,
+        when building the Component Connection Method (CCM) interconnection matrices.
+        """
+        return self.query(self.find_tagged("ccm_shunt"))
+
+    @property
+    def ccm_branches(self):
+        """Return a lazy Stream (like list) of all components with the tag "ccm_branch".
+        It is a list of components that are treated as branches, that output current in both directions and receive the voltages at its terminals from the grid,
+        when building the Component Connection Method (CCM) interconnection matrices.
+        """
+        return self.query(self.find_tagged("ccm_branch"))
+
     # ------------------------------------------------------------
     # Common selections
     # ------------------------------------------------------------

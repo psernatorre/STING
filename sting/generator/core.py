@@ -14,7 +14,8 @@ import logging
 # --------------
 from sting.system.component import Component
 from sting.modules.power_flow.utils import ACPowerFlowSolution
-from sting.utils.dynamical_systems import StateSpaceModel, DynamicalVariables
+from sting.utils.dynamical_systems import StateSpaceModel, DynamicalVariables, QuadraticBilinearModel
+#from sting.utils.quadratic_bilinear_model import QuadraticBilinearModel
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -56,21 +57,20 @@ class Generator(Component):
     c1_USDperMWh: float = None
     c2_USDperMWh2: float = None
     emission_rate_tonneCO2perMWh: float = None
-    tags: ClassVar[list[str]] = ["generator"]
+    tags: ClassVar[list[str]] = ["generator", "ccm_generator"]
     bus_id: int = None
+    slack: bool = False
+    phase_angle_name: str = None
     expand_capacity: bool = None
     component_id: str = None
     forced_dispatch_MW: float = None
     power_flow_variables: PowerFlowVariables = None
     ssm: StateSpaceModel = None
+    qbm: QuadraticBilinearModel = None
     variables_emt: VariablesEMT = None
-    id_variables_emt: dict = None
 
     def post_system_init(self, system):
         self.bus_id = next((n for n in system.buses if n.name == self.bus)).id
-
-        if self.cap_existing_power_MW is not None and self.cap_max_power_MW is not None:
-            self.expand_capacity = False if self.cap_existing_power_MW >= self.cap_max_power_MW else True
 
     def load_ac_power_flow_solution(self, timepoint: str, pf_solution: ACPowerFlowSolution):
         self.power_flow_variables = PowerFlowVariables(
